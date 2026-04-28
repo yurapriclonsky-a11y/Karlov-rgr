@@ -1,0 +1,159 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+/* Размер массива для эксперимента */
+#define ARRAY_SIZE 50000
+
+/* Максимальная длина блока для проверки */
+#define MAX_BLOCK 400
+
+/* Количество случайных выборок (усреднение) */
+#define TRIALS 3
+
+/* Вспомогательная функция: обмен двух unsigned long long */
+static void swap_ull(unsigned long long *a, unsigned long long *b) {
+    unsigned long long tmp = *a;
+    *a = *b;
+    *b = tmp;
+}
+
+/* Сортировка вставками на отрезке [left, right) */
+static void insertion_sort_segment(unsigned long long *arr,
+                                   size_t left, size_t right) {
+    for (size_t i = left + 1; i < right; ++i) {
+        unsigned long long key = arr[i];
+        size_t j = i;
+        while (j > left && arr[j - 1] > key) {
+            arr[j] = arr[j - 1];
+            --j;
+        }
+        arr[j] = key;
+    }
+}
+
+/* Сортировка расчёской (comb sort) с шагом h_{s} = floor(h_{s+1}/1.3) */
+static void comb_sort(unsigned long long *arr, size_t n) {
+    size_t gap = n;
+    const double shrink = 1.3;
+    int swapped = 1;
+
+    while (gap > 1 || swapped) {
+        if (gap > 1) {
+            gap = (size_t)((double)gap / shrink);
+            if (gap < 1) gap = 1;
+        }
+        swapped = 0;
+        for (size_t i = 0; i + gap < n; ++i) {
+            if (arr[i] > arr[i + gap]) {
+                swap_ull(&arr[i], &arr[i + gap]);
+                swapped = 1;
+            }
+        }
+    }
+}
+
+/* Гибридная сортировка:
+   1) сортировка вставками каждого блока длины block_size
+   2) сортировка расчёской всего массива */
+static void hybrid_sort(unsigned long long *arr, size_t n, size_t block_size) {
+    /* Фаза 1: сортировка блоков вставками */
+    for (size_t start = 0; start < n; start += block_size) {
+        size_t end = start + block_size;
+        if (end > n) end = n;
+        insertion_sort_segment(arr, start, end);
+    }
+    /* Фаза 2: сортировка расчёской всего массива */
+    comb_sort(arr, n);
+}
+
+/* Ручное копирование массива (без memcpy) */
+static void copy_array(unsigned long long *dest,
+                       const unsigned long long *src, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        dest[i] = src[i];
+}
+
+/* Заполнение массива случайными 64-битными числами */
+static void fill_random(unsigned long long *arr, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        /* комбинируем два 31-битных числа от rand() */
+        arr[i] = ((unsigned long long)rand() << 31) ^ (unsigned long long)rand();
+    }
+}
+
+int main(void) {
+    /* Фиксированный seed для воспроизводимости */
+    srand(42);
+
+    /* Генерация базовых массивов (TRIALS разных наборов) */
+    unsigned long long **base_arrays = malloc(TRIALS * sizeof(unsigned long long*));
+    if (!base_arrays) {
+        fprintf(stderr, "Ошибка выделения памяти\n");
+        return 1;
+    }
+    for (int t = 0; t < TRIALS; ++t) {
+        base_arrays[t] = malloc(ARRAY_SIZE * sizeof(unsigned long long));
+        if (!base_arrays[t]) {
+            fprintf(stderr, "Ошибка выделения памяти\n");
+            for (int k = 0; k < t; ++k) free(base_arrays[k]);
+            free(base_arrays);
+            return 1;
+        }
+        fill_random(base_arrays[t], ARRAY_SIZE);
+    }
+
+    /* Рабочий массив для копирования */
+    unsigned long long *work = malloc(ARRAY_SIZE * sizeof(unsigned long long));
+    if (!work) {
+        fprintf(stderr, "Ошибка выделения памяти\n");
+        for (int t = 0; t < TRIALS; ++t) free(base_arrays[t]);
+        free(base_arrays);
+        return 1;
+    }
+
+    double best_time = 1e100;
+    size_t best_n = 1;
+
+    printf("Эксперимент: размер массива = %d, количество тестов = %d\n",
+           ARRAY_SIZE, TRIALS);
+    printf("Проверяются значения n от 1 до %d ...\n", MAX_BLOCK);
+
+    for (size_t n = 1; n <= MAX_BLOCK; ++n) {
+        double total_time = 0.0;
+
+        for (int t = 0; t < TRIALS; ++t) {
+            /* Копируем исходный случайный массив */
+            copy_array(work, base_arrays[t], ARRAY_SIZE);
+
+            /* Измеряем время гибридной сортировки */
+            clock_t start = clock();
+            hybrid_sort(work, ARRAY_SIZE, n);
+            clock_t end = clock();
+
+            total_time += (double)(end - start) / CLOCKS_PER_SEC;
+        }
+
+        double avg_time = total_time / TRIALS;
+
+        if (avg_time < best_time) {
+            best_time = avg_time;
+            best_n = n;
+        }
+
+        /* Печать прогресса каждые 50 значений */
+        if (n % 50 == 0)
+            printf("  n = %3zu  среднее время = %.4f сек\n", n, avg_time);
+    }
+
+    printf("\nОптимальный размер блока n = %zu (среднее время = %.4f сек)\n",
+           best_n, best_time);
+
+    /* Освобождение памяти */
+    for (int t = 0; t < TRIALS; ++t)
+        free(base_arrays[t]);
+    free(base_arrays);
+    free(work);
+
+    return 0;
+}
